@@ -8,6 +8,7 @@ thread; only the main thread ever touches bpy data.
 import json
 import os
 import queue
+import re
 import threading
 import traceback
 
@@ -70,8 +71,82 @@ def _wrap_line(line, width):
     return lines
 
 
+# Model families that are not a good first pick for chat-driven modelling:
+# lite/mini are weak, preview/exp are unstable, live is the realtime audio API
+# (no generateContent), and the rest are not text-in/text-out chat models.
+NOT_A_DEFAULT = (
+    "lite", "mini", "8b", "2b", "4b", "exp", "preview", "thinking", "image",
+    "live", "tts", "audio", "embedding", "aqa", "learnlm", "gemma", "vision",
+)
+
+
+def model_version(model_id):
+    """The version numbers in a model id, so 2.5 beats 2.0."""
+    numbers = []
+    for piece in re.findall(r"\d+(?:\.\d+)?", model_id or ""):
+        try:
+            numbers.append(float(piece))
+        except ValueError:
+            pass
+    return tuple(numbers)
+
+
+def model_rank(model_id):
+    """Lower is better: a general flash model first, then the rest."""
+    mid = (model_id or "").lower()
+    if "flash" in mid and not any(tag in mid for tag in NOT_A_DEFAULT):
+        return 0
+    if "flash" in mid:
+        return 1
+    if "pro" in mid:
+        return 2
+    return 3
+
+
+def ordered_models(entries):
+    """Best default first: rank, then newest version, then the id."""
+    return sorted(
+        entries,
+        key=lambda entry: (
+            model_rank(entry.get("id", "")),
+            tuple(-number for number in model_version(entry.get("id", ""))),
+            entry.get("id", ""),
+        ),
+    )
+
+
+def keyed_models(entries, keep_id=None):
+    """Sort the live list best-first and give each entry a stable short key.
+
+    Blender keeps dynamic enum items sorted by identifier, not by the order
+    items() returns them, and it resets the enum to the first item whenever the
+    list changes. So the identifier carries the ranking: "m000" is the model
+    the app auto-picks, whatever the provider calls it. The real model id stays
+    in models_json, and keep_id keeps the user's current choice across a
+    refresh.
+    """
+    ranked = []
+    for position, entry in enumerate(ordered_models(entries)):
+        model_id = entry.get("id") or ""
+        if not model_id:
+            continue
+        ranked.append(
+            {
+                "key": "m%03d" % position,
+                "id": model_id,
+                "label": entry.get("label") or model_id,
+                "desc": entry.get("desc") or "",
+            }
+        )
+    if keep_id:
+        for entry in ranked:
+            if entry["id"] == keep_id:
+                return ranked, entry["key"]
+    return ranked, (ranked[0]["key"] if ranked else NONE_MODEL)
+
+
 def model_items(self, context):
-    """Items for the model dropdown: the real list the provider returned."""
+    """Items for the model dropdown, keyed so the best model sorts first."""
     items = []
     try:
         current = prefs(context)
@@ -79,13 +154,42 @@ def model_items(self, context):
     except Exception:
         stored = []
     for entry in stored:
-        model_id = entry.get("id") or ""
-        if not model_id:
+        if not entry.get("key"):
             continue
-        items.append((model_id, entry.get("label") or model_id, entry.get("desc") or ""))
+        items.append((entry["key"], entry.get("label") or entry["id"], entry.get("desc") or ""))
     if not items:
         items.append((NONE_MODEL, "(test your key first)", ""))
     return items
+
+
+def active_model(current=None):
+    """The real model id behind the dropdown key."""
+    current = current or prefs()
+    key = current.model or ""
+    try:
+        stored = json.loads(current.models_json or "[]")
+    except Exception:
+        stored = []
+    for entry in stored:
+        if entry.get("key") == key:
+            return entry.get("id") or ""
+    for entry in stored:
+        if entry.get("id") == key:
+            return key
+    return ""
+
+
+def active_model_label(current=None):
+    current = current or prefs()
+    model_id = active_model(current)
+    try:
+        stored = json.loads(current.models_json or "[]")
+    except Exception:
+        stored = []
+    for entry in stored:
+        if entry.get("id") == model_id:
+            return entry.get("label") or model_id
+    return model_id
 
 
 # --------------------------------------------------------------------------- #
@@ -198,7 +302,7 @@ def _handle(kind, ok, payload, state=None):
 
     if kind == "test_key":
         if ok:
-            scene.ai_status = "Key works. %d models found. Now pick a model." % int(payload)
+            scene.ai_status = "Key works. %d models found." % int(payload)
             add_message(scene, "info", scene.ai_status)
             _start_model_fetch()
         else:
@@ -208,11 +312,16 @@ def _handle(kind, ok, payload, state=None):
 
     if kind == "models":
         if ok:
-            current.models_json = json.dumps(payload)
-            ids = [entry["id"] for entry in payload]
-            if current.model not in ids:
-                current.model = _default_model(ids)
-            scene.ai_status = "%d models found." % len(ids)
+            keep = active_model(current)
+            entries, key = keyed_models(payload, keep_id=keep)
+            current.models_json = json.dumps(entries)
+            current.model = key
+            picked = active_model(current)
+            scene.ai_status = "%d models found. Using %s - change it below." % (
+                len(entries),
+                picked,
+            )
+            add_message(scene, "info", "Model set to %s." % picked)
             _save_prefs()
         else:
             scene.ai_status = str(payload)
@@ -242,14 +351,9 @@ def _handle(kind, ok, payload, state=None):
 
 
 def _default_model(ids):
-    """Pick something sane from the live list: a flash model first."""
-    for model_id in ids:
-        if "flash" in model_id and "exp" not in model_id and "preview" not in model_id:
-            return model_id
-    for model_id in ids:
-        if "flash" in model_id:
-            return model_id
-    return ids[0] if ids else NONE_MODEL
+    """The best pick from the live list, by the same order the menu uses."""
+    ranked = sorted(ids, key=lambda model_id: (model_rank(model_id), model_id))
+    return ranked[0] if ranked else NONE_MODEL
 
 
 def _start_model_fetch():
@@ -287,7 +391,7 @@ def _run_chat_call(state, prompt, image):
     provider, key, model, base = (
         current.provider,
         current.api_key,
-        current.model,
+        active_model(current),
         current.base_url,
     )
     history = state.get("history") or []
@@ -363,7 +467,7 @@ class BLENDER_AI_AGENT_OT_send(bpy.types.Operator):
         if is_busy():
             self.report({"WARNING"}, "The previous request is still running")
             return {"CANCELLED"}
-        if not (current.api_key or "").strip() or current.model in ("", NONE_MODEL):
+        if not (current.api_key or "").strip() or active_model(current) in ("", NONE_MODEL):
             self.report({"WARNING"}, "Test your key and pick a model first")
             return {"CANCELLED"}
         image_path = bpy.path.abspath(scene.ai_image) if scene.ai_image else None
@@ -465,7 +569,7 @@ def _draw_setup(layout, current):
     row = box.row()
     row.scale_y = 1.4
     row.operator("blender_ai_agent.fetch_models", text="Refresh model list", icon="FILE_REFRESH")
-    if current.model in ("", NONE_MODEL):
+    if active_model(current) in ("", NONE_MODEL):
         box.label(text="Test your key, then pick a model.", icon="INFO")
 
 
@@ -484,7 +588,7 @@ class BLENDER_AI_AGENT_PT_panel(bpy.types.Panel):
             layout.label(text="The add-on did not load properly.")
             return
 
-        setup_needed = not (current.api_key or "").strip() or current.model in (
+        setup_needed = not (current.api_key or "").strip() or active_model(current) in (
             "",
             NONE_MODEL,
         )
@@ -499,7 +603,7 @@ class BLENDER_AI_AGENT_PT_panel(bpy.types.Panel):
             return
 
         head = layout.box()
-        head.label(text="Model: " + str(current.model), icon="OUTLINER_OB_LIGHT")
+        head.label(text="Model: " + str(active_model(current) or "none yet"), icon="OUTLINER_OB_LIGHT")
         if scene.ai_status:
             for line in wrap(scene.ai_status):
                 head.label(text=line)
