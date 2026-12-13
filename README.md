@@ -28,10 +28,10 @@ After installing, open Blender, press `N` for the sidebar, and open the
 
 ## Option 2: the add-on zip
 
-`dist/blender_ai_agent-1.0.0.zip` in a build, or build it yourself:
+`dist/blender_ai_agent-1.0.1.zip` in a build, or build it yourself:
 
 ```bash
-python3 build_zip.py 1.0.0
+python3 build_zip.py 1.0.1
 ```
 
 Install either way, the same zip works in both menus:
@@ -92,9 +92,9 @@ network, no `os`/`sys`/`subprocess`.
 ## Tests
 
 ```bash
-python3 build_zip.py 1.0.0
-blender --background --factory-startup --python tests/test_headless.py -- dist/blender_ai_agent-1.0.0.zip
-blender --background --factory-startup --python tests/test_extension_install.py -- dist/blender_ai_agent-1.0.0.zip
+python3 build_zip.py 1.0.1
+blender --background --factory-startup --python tests/test_headless.py -- dist/blender_ai_agent-1.0.1.zip
+blender --background --factory-startup --python tests/test_extension_install.py -- dist/blender_ai_agent-1.0.1.zip
 ```
 
 `test_headless.py` installs the real zip through Blender's own installer and
