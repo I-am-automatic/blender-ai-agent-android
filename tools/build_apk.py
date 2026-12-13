@@ -88,7 +88,7 @@ if not _is_enabled():
 SOURCE_OFFER = """# Blender AI Agent - source and licence
 
 This APK is the unofficial Blender Android port by simfeo, repackaged with one
-extra add-on baked in ("AI Agent (Hinglish)", written for Raj).
+extra add-on baked in ("AI Agent", written for Raj).
 
 ## What changed
 
