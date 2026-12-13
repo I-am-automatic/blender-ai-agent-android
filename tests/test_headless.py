@@ -76,7 +76,7 @@ class FakeTransport:
         self.reply = None
         self.raise_http = None
 
-    def __call__(self, request, timeout=None):
+    def __call__(self, request, timeout=None, **kwargs):
         body = None
         data = getattr(request, "data", None)
         if data:
@@ -488,6 +488,8 @@ def test_model_order(ui):
     entries = [{"id": i, "label": i} for i in ids]
     ordered = [e["id"] for e in ui.ordered_models(entries)]
     check("general flash first", ordered[0] == "gemini-2.5-flash", ordered)
+    check("a gemini name is not a mini model", ui.model_rank("gemini-2.5-flash") == 0, ui.model_rank("gemini-2.5-flash"))
+    check("a real mini model is not the default", ui.model_rank("gpt-4o-mini") > 0, ui.model_rank("gpt-4o-mini"))
     check("newest flash beats older flash", ordered.index("gemini-2.5-flash") < ordered.index("gemini-2.0-flash-exp"), ordered)
     check("live model is not the default", ui._default_model(["gemini-2.0-flash-live", "gemini-2.5-flash"]) == "gemini-2.5-flash", ui._default_model(["gemini-2.0-flash-live", "gemini-2.5-flash"]))
     check("lite after general flash", ordered.index("gemini-2.5-flash-lite") > 0, ordered)
@@ -508,6 +510,154 @@ def test_model_order(ui):
     )
 
 
+
+def test_certs(mod):
+    print("\n== certificate store chain ==")
+    import importlib
+    import socket
+    import ssl
+    import urllib.error
+    import urllib.request
+
+    certs = getattr(mod, "certs", None) or importlib.import_module(mod.__name__ + ".certs")
+    client = mod.ai_client
+
+    certs.reset()
+    found = certs.resolve()
+    check("a certificate bundle was found", found is not None, found and found[0])
+    if found:
+        print("   using bundle:", found[0], "->", found[1])
+    label = certs.describe()
+    check("describe names the source", bool(label), label)
+
+    # a real HTTPS request through Blender's own Python with our context
+    ctx, used = certs.context()
+    outcome = None
+    try:
+        with urllib.request.urlopen(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            timeout=30,
+            context=ctx,
+        ) as response:
+            outcome = response.status
+    except urllib.error.HTTPError as exc:
+        outcome = exc.code  # TLS worked; the API just refused the request
+    except Exception as exc:
+        outcome = repr(exc)
+    print("   real https status:", outcome, "via", used)
+    check(
+        "real HTTPS request completed the TLS handshake",
+        isinstance(outcome, int) and 200 <= outcome < 500,
+        outcome,
+    )
+
+    # the copy that travels inside the add-on, alone, must also verify a real
+    # server: that is the path a phone with no system store falls back to
+    real_candidates = certs.candidates
+    try:
+        certs.candidates = lambda: [("bundled cacert.pem", certs.BUNDLED, "file")]
+        certs.reset()
+        bundled_ctx, bundled_used = certs.context()
+        check("the bundled list can be the only source", bundled_used == "bundled cacert.pem", bundled_used)
+        bundled_outcome = None
+        try:
+            with urllib.request.urlopen(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                timeout=30,
+                context=bundled_ctx,
+            ) as response:
+                bundled_outcome = response.status
+        except urllib.error.HTTPError as exc:
+            bundled_outcome = exc.code
+        except Exception as exc:
+            bundled_outcome = repr(exc)
+        print("   bundled-only https status:", bundled_outcome)
+        check(
+            "real HTTPS works with only the bundled list",
+            isinstance(bundled_outcome, int) and 200 <= bundled_outcome < 500,
+            bundled_outcome,
+        )
+    finally:
+        certs.candidates = real_candidates
+        certs.reset()
+
+    try:
+        # nothing anywhere: the one case where an unverified context is used
+        certs.candidates = lambda: [("missing", "/nonexistent/cacert.pem", "file")]
+        certs.reset()
+        check("no bundle falls through", certs.resolve() is None)
+        _, unverified = certs.context()
+        check("unverified only when nothing exists", unverified == "unverified", unverified)
+        check("panel says it is unverified", "not verified" in certs.describe(), certs.describe())
+
+        # a corrupt bundle in front of a good one is skipped
+        broken = "/tmp/ai_agent_broken_cacert.pem"
+        with open(broken, "w") as handle:
+            handle.write("-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n")
+        certs.candidates = lambda: [
+            ("broken", broken, "file"),
+            ("bundled", certs.BUNDLED, "file"),
+        ]
+        certs.reset()
+        picked = certs.resolve()
+        check("a corrupt bundle is skipped", picked is not None and picked[0] == "bundled", picked and picked[0])
+
+        # a bundle that fails mid-flight hands over to the next one
+        system = "/etc/ssl/certs/ca-certificates.crt"
+        if os.path.exists(system):
+            certs.candidates = lambda: [
+                ("first", certs.BUNDLED, "file"),
+                ("second", system, "file"),
+            ]
+            certs.reset()
+            first = certs.resolve()
+            check("first candidate wins", first is not None and first[0] == "first", first and first[0])
+            check("invalidate moves on", certs.invalidate() is True)
+            second = certs.resolve()
+            check("the next candidate takes over", second is not None and second[0] == "second", second and second[0])
+    finally:
+        certs.candidates = real_candidates
+        certs.reset()
+
+    # network failures are named, not lumped together
+    cases = [
+        (urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed")), "tls"),
+        (urllib.error.URLError(socket.gaierror(-2, "Name or service not known")), "dns"),
+        (urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")), "offline"),
+        (socket.timeout("timed out"), "timeout"),
+    ]
+    for exc, kind in cases:
+        error = client._classify(exc, "bundled cacert.pem")
+        check("failure classified as %s" % kind, error.kind == kind, error.kind)
+    tls_error = client._classify(cases[0][0], "bundled cacert.pem")
+    check(
+        "the TLS message names the bundle",
+        "certificates: bundled cacert.pem" in str(tls_error),
+        str(tls_error),
+    )
+    check(
+        "the TLS message is plain words",
+        "trust" in tls_error.friendly().lower(),
+        tls_error.friendly(),
+    )
+    print("   tls message:", tls_error.friendly()[:160])
+
+
+def test_bundle_shipped(zip_path):
+    print("\n== the bundled certificate list ships in the zip ==")
+    import zipfile
+
+    with zipfile.ZipFile(zip_path) as archive:
+        names = archive.namelist()
+        target = "blender_ai_agent/cacert.pem"
+        check("cacert.pem is inside the zip", target in names, names)
+        if target in names:
+            data = archive.read(target)
+            count = data.count(b"BEGIN CERTIFICATE")
+            check("cacert.pem holds a real bundle", count > 50, count)
+            print("   certificates in bundle:", count)
+
+
 def main():
     zip_path = arg_zip()
     print("Blender", bpy.app.version_string, "Python", sys.version.split()[0])
@@ -518,6 +668,8 @@ def main():
     make_photo()
     ui, prefs = test_registration(mod)
     test_model_order(ui)
+    test_certs(mod)
+    test_bundle_shipped(zip_path)
     test_http_layer(mod)
     test_pipeline(mod)
     test_threads(mod)
