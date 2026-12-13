@@ -11,9 +11,13 @@ Two providers are supported:
 
 import base64
 import json
+import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from . import certs
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_DEFAULT_BASE = "https://api.openai.com/v1"
@@ -45,6 +49,13 @@ _HINTS = {
     "model": "That model is not available for this key. Pick another model.",
     "blocked": "The model refused to answer (safety filter). Try a different request.",
     "network": "No internet, or the server could not be reached.",
+    "offline": "No internet connection. Check the phone's data or wifi, then try again.",
+    "dns": "No internet, or the phone could not look up the server name (DNS).",
+    "tls": (
+        "The phone's Python would not trust the server's certificate, so nothing was "
+        "sent. This add-on tried certifi, the system store and its own bundled list."
+    ),
+    "timeout": "The server took too long to answer. Try again.",
     "server": "The server is having trouble. Try again in a little while.",
     "empty": "The model returned an empty reply. Send it again.",
     "image": "The photo could not be read. Try another photo.",
@@ -82,25 +93,58 @@ def _open(url, body=None, headers=None, timeout=CHAT_TIMEOUT):
     for key, value in (headers or {}).items():
         request.add_header(key, value)
 
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        raw = b""
+    label = ""
+    for _attempt in range(len(certs.candidates()) + 1):
+        context, label = certs.context()
         try:
-            raw = exc.read()
-        except Exception:
-            pass
-        raise _error_from_http(exc.code, raw)
-    except urllib.error.URLError as exc:
-        raise ApiError(str(exc.reason), kind="network")
-    except Exception as exc:  # socket timeouts, ssl problems, ...
-        raise ApiError(str(exc), kind="network")
+            with urllib.request.urlopen(
+                request, timeout=timeout, context=context
+            ) as response:
+                raw = response.read()
+            break
+        except urllib.error.HTTPError as exc:
+            raw = b""
+            try:
+                raw = exc.read()
+            except Exception:
+                pass
+            raise _error_from_http(exc.code, raw)
+        except Exception as exc:  # ssl, dns, timeouts, refused connections
+            error = _classify(exc, label)
+            # A certificate store that cannot verify the server is not fatal:
+            # move on to the next one instead of giving up or going unverified.
+            if error.kind == "tls" and certs.invalidate():
+                continue
+            raise error
+    else:
+        raise ApiError("no certificate store could be used", kind="tls")
 
     try:
         return json.loads(raw.decode("utf-8", "replace"))
     except Exception:
         raise ApiError(raw[:200].decode("utf-8", "replace"), kind="other")
+
+
+def _classify(exc, label=""):
+    """Name the real cause: no internet, DNS, TLS, timeout, or an HTTP error."""
+    reason = getattr(exc, "reason", exc)
+    text = str(reason) or str(exc) or exc.__class__.__name__
+    note = " (certificates: %s)" % label if label else ""
+
+    if isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in text:
+        return ApiError(text + note, kind="tls")
+    if isinstance(reason, ssl.SSLError) or "SSL" in text or "TLS" in text:
+        return ApiError(text + note, kind="tls")
+    if isinstance(reason, socket.gaierror):
+        return ApiError(text, kind="dns")
+    lowered = text.lower()
+    if "name or service not known" in lowered or "name resolution" in lowered:
+        return ApiError(text, kind="dns")
+    if "nodename nor servname" in lowered or "getaddrinfo" in lowered:
+        return ApiError(text, kind="dns")
+    if isinstance(reason, (socket.timeout, TimeoutError)) or "timed out" in lowered:
+        return ApiError(text, kind="timeout")
+    return ApiError(text, kind="offline")
 
 
 def _error_from_http(code, raw):
