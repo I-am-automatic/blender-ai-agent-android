@@ -23,7 +23,7 @@ import sys
 
 BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cacert.pem")
 
-_state = {"resolved": None, "bad": set()}
+_state = {"resolved": None, "bad": set(), "done": False}
 
 
 def _port_files():
@@ -127,9 +127,15 @@ def _build(path, kind):
 
 
 def resolve(force=False):
-    """Return ``(label, path, context)`` for the first bundle that loads."""
+    """Return ``(label, path, context)`` for the first bundle that loads.
+
+    The result, including "nothing found", is cached: the panel asks for it on
+    every redraw and parsing a bundle is not cheap.
+    """
     if _state["resolved"] is not None and not force:
         return _state["resolved"]
+    if _state["done"] and not force:
+        return None
     for label, path, kind in candidates():
         if label in _state["bad"]:
             continue
@@ -140,8 +146,10 @@ def resolve(force=False):
         except Exception:
             continue
         _state["resolved"] = (label, path, context)
+        _state["done"] = True
         return _state["resolved"]
     _state["resolved"] = None
+    _state["done"] = True
     return None
 
 
@@ -152,12 +160,14 @@ def invalidate():
         return False
     _state["bad"].add(resolved[0])
     _state["resolved"] = None
+    _state["done"] = False
     return True
 
 
 def reset():
     _state["resolved"] = None
     _state["bad"] = set()
+    _state["done"] = False
 
 
 def context():
