@@ -589,6 +589,8 @@ def test_certs(mod):
         _, unverified = certs.context()
         check("unverified only when nothing exists", unverified == "unverified", unverified)
         check("panel says it is unverified", "not verified" in certs.describe(), certs.describe())
+        first = certs.describe()
+        check("a missing bundle is not re-scanned every redraw", certs.describe() == first, first)
 
         # a corrupt bundle in front of a good one is skipped
         broken = "/tmp/ai_agent_broken_cacert.pem"
