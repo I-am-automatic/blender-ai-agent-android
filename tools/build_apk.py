@@ -144,7 +144,7 @@ def stage():
     with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
         existing = set(zf.namelist())
         for name in sorted(os.listdir(ADDON)):
-            if not name.endswith((".py", ".toml")):
+            if not name.endswith((".py", ".toml", ".pem")):
                 continue
             arc = EXT_DIR + "/" + name
             if arc in existing:
