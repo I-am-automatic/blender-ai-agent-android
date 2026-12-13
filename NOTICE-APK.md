@@ -55,3 +55,7 @@ the source, and it is available at the locations above.
 The full licence text is in [LICENSE](LICENSE), and a copy also travels inside
 the APK at
 `assets/extract/5.3/extensions/system/blender_ai_agent/GPL-3.0.txt`.
+
+## Bundled CA certificates
+
+`blender_ai_agent/cacert.pem` is the Mozilla CA certificate bundle, as distributed by the certifi project (MPL-2.0). It ships inside the add-on because the Android port's Python has no usable trust store of its own.
