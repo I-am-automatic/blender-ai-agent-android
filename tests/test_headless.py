@@ -357,9 +357,11 @@ def test_threads(mod):
     wipe()
     prefs.api_key = "TEST-KEY-123"
     prefs.provider = "gemini"
-    # models_json first: the model enum only accepts ids it can see
-    prefs.models_json = json.dumps([{"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"}])
-    prefs.model = "gemini-2.5-flash"
+    # models_json first: the model enum only accepts keys it can see
+    prefs.models_json = json.dumps(
+        [{"key": "m000", "id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"}]
+    )
+    prefs.model = "m000"
 
     client = mod.ai_client
     original_generate = client.generate
@@ -415,7 +417,14 @@ def test_threads(mod):
         ui.poll_jobs()
         stored = json.loads(prefs.models_json)
         check("models stored in prefs", len(stored) == 2, stored)
-        check("default model picked", prefs.model == "gemini-2.5-flash", prefs.model)
+        check("entries carry keys", all(e.get("key") for e in stored), stored)
+        check("default model picked", ui.active_model(prefs) == "gemini-2.5-flash", ui.active_model(prefs))
+        check("default key sorts first", stored[0]["key"] == "m000", stored)
+        check("panel names the model", "gemini-2.5-flash" in bpy.context.scene.ai_status, bpy.context.scene.ai_status)
+        # a refresh keeps the user's own choice rather than snapping to m000
+        ui._handle("models", True, [{"id": "gemini-3-pro-preview", "label": "Pro"}, {"id": "gemini-2.5-pro", "label": "2.5 Pro"}, {"id": "gemini-2.5-flash", "label": "Flash"}])
+        check("refresh keeps the user's model", ui.active_model(prefs) == "gemini-2.5-flash", ui.active_model(prefs))
+        check("refresh re-keys the list", json.loads(prefs.models_json)[0]["id"] == "gemini-2.5-flash", json.loads(prefs.models_json))
     finally:
         client.generate = original_generate
         client.urllib.request.urlopen = original_open
@@ -465,6 +474,40 @@ def make_photo():
     print("test photo:", PHOTO, os.path.getsize(PHOTO), "bytes")
 
 
+def test_model_order(ui):
+    print("\n== model order: a general flash model wins, not the alphabet ==")
+    # Alphabetically gemini-2.5-flash-lite sorts after gemini-2.5-flash, but a
+    # list like this one would otherwise hand the user a lite or preview model.
+    ids = [
+        "gemini-3-pro-preview",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash-exp",
+        "text-embedding-004",
+    ]
+    entries = [{"id": i, "label": i} for i in ids]
+    ordered = [e["id"] for e in ui.ordered_models(entries)]
+    check("general flash first", ordered[0] == "gemini-2.5-flash", ordered)
+    check("newest flash beats older flash", ordered.index("gemini-2.5-flash") < ordered.index("gemini-2.0-flash-exp"), ordered)
+    check("live model is not the default", ui._default_model(["gemini-2.0-flash-live", "gemini-2.5-flash"]) == "gemini-2.5-flash", ui._default_model(["gemini-2.0-flash-live", "gemini-2.5-flash"]))
+    check("lite after general flash", ordered.index("gemini-2.5-flash-lite") > 0, ordered)
+    check("exp after general flash", ordered.index("gemini-2.0-flash-exp") > 0, ordered)
+    check("default model is that flash", ui._default_model(ids) == "gemini-2.5-flash", ui._default_model(ids))
+    # a list with only lite available still picks something usable
+    only_lite = ["gemini-2.5-flash-lite", "gemini-2.5-pro"]
+    check("lite-only list still picks lite", ui._default_model(only_lite) == "gemini-2.5-flash-lite", ui._default_model(only_lite))
+    check("empty list falls back", ui._default_model([]) == ui.NONE_MODEL, ui._default_model([]))
+    keyed, key = ui.keyed_models(entries)
+    check("keys follow the ranking", [e["key"] for e in keyed] == ["m%03d" % i for i in range(len(keyed))], keyed)
+    check("m000 is the general flash", keyed[0]["id"] == "gemini-2.5-flash", keyed[0])
+    kept_key = ui.keyed_models(entries, keep_id="gemini-3-pro-preview")[1]
+    check(
+        "keep_id maps back to its own key",
+        kept_key == [e["key"] for e in keyed if e["id"] == "gemini-3-pro-preview"][0],
+        kept_key,
+    )
+
+
 def main():
     zip_path = arg_zip()
     print("Blender", bpy.app.version_string, "Python", sys.version.split()[0])
@@ -474,6 +517,7 @@ def main():
         return
     make_photo()
     ui, prefs = test_registration(mod)
+    test_model_order(ui)
     test_http_layer(mod)
     test_pipeline(mod)
     test_threads(mod)
