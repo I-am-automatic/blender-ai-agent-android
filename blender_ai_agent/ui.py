@@ -14,7 +14,7 @@ import traceback
 
 import bpy
 
-from . import agent, ai_client
+from . import agent, ai_client, certs
 
 NONE_MODEL = "none"
 QUEUE = queue.Queue()
@@ -75,7 +75,7 @@ def _wrap_line(line, width):
 # lite/mini are weak, preview/exp are unstable, live is the realtime audio API
 # (no generateContent), and the rest are not text-in/text-out chat models.
 NOT_A_DEFAULT = (
-    "lite", "mini", "8b", "2b", "4b", "exp", "preview", "thinking", "image",
+    "lite", "-mini", "8b", "2b", "4b", "exp", "preview", "thinking", "image",
     "live", "tts", "audio", "embedding", "aqa", "learnlm", "gemma", "vision",
 )
 
@@ -302,7 +302,10 @@ def _handle(kind, ok, payload, state=None):
 
     if kind == "test_key":
         if ok:
-            scene.ai_status = "Key works. %d models found." % int(payload)
+            scene.ai_status = "Key works. %d models found. Certs: %s." % (
+                int(payload),
+                certs.describe(),
+            )
             add_message(scene, "info", scene.ai_status)
             _start_model_fetch()
         else:
@@ -352,8 +355,8 @@ def _handle(kind, ok, payload, state=None):
 
 def _default_model(ids):
     """The best pick from the live list, by the same order the menu uses."""
-    ranked = sorted(ids, key=lambda model_id: (model_rank(model_id), model_id))
-    return ranked[0] if ranked else NONE_MODEL
+    ranked = ordered_models([{"id": model_id} for model_id in ids])
+    return ranked[0]["id"] if ranked else NONE_MODEL
 
 
 def _start_model_fetch():
@@ -571,6 +574,7 @@ def _draw_setup(layout, current):
     row.operator("blender_ai_agent.fetch_models", text="Refresh model list", icon="FILE_REFRESH")
     if active_model(current) in ("", NONE_MODEL):
         box.label(text="Test your key, then pick a model.", icon="INFO")
+    box.label(text="Certificates: " + certs.describe(), icon="LOCKED")
 
 
 class BLENDER_AI_AGENT_PT_panel(bpy.types.Panel):
