@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "blender_ai_agent"
-version = "1.0.1"
+version = "1.0.2"
 name = "AI Agent"
 tagline = "Build 3D scenes from a chat, with AI"
 maintainer = "Raj"
