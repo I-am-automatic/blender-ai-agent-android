@@ -18,6 +18,7 @@ the user opening Preferences.
 
 import os
 import shutil
+import struct
 import subprocess
 import zipfile
 
@@ -30,7 +31,14 @@ KS = "/downloads/blender-ai-agent/signing/ai-agent-release.jks"
 KSPW = "/downloads/blender-ai-agent/signing/.kspw"
 KSPW_KEY = "/downloads/blender-ai-agent/signing/.kspw-key"
 GPL = os.path.join(ROOT, "gpl-3.0.txt")
-OUT = os.path.join(WORK, "Blender-AI-Agent-1.0.0-arm64.apk")
+OUT = os.path.join(WORK, "Blender-AI-Agent-1.0.2-arm64.apk")
+
+# The version the Android package manager sees. The port ships 105030000, so a
+# plain repack of it is refused as "no newer version" by some installers; this
+# build advertises itself as the next version so an update over the previous
+# AI Agent build always goes through.
+VERSION_CODE = 105030001
+VERSION_NAME = "5.3.0-ai-1.0.2"
 
 PAYLOAD = "assets/extract/5.3"
 EXT_DIR = PAYLOAD + "/extensions/system/blender_ai_agent"
@@ -202,8 +210,39 @@ def sign(aligned):
     return OUT
 
 
+def bump_version(staged):
+    """Rewrite versionCode / versionName in the compiled manifest."""
+    import sys as _sys
+
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import set_version
+
+    with zipfile.ZipFile(staged) as archive:
+        manifest = archive.read("AndroidManifest.xml")
+        current = struct.unpack_from("<I", manifest, 0)
+    patched = set_version.rewrite_manifest(manifest, VERSION_CODE, VERSION_NAME)
+    if patched == manifest:
+        print("version already", VERSION_CODE, VERSION_NAME)
+        return staged
+    tmp = staged + ".tmp"
+    with zipfile.ZipFile(staged) as archive, zipfile.ZipFile(
+        tmp, "w", zipfile.ZIP_DEFLATED
+    ) as out:
+        for info in archive.infolist():
+            data = (
+                patched
+                if info.filename == "AndroidManifest.xml"
+                else archive.read(info.filename)
+            )
+            out.writestr(info, data)
+    os.replace(tmp, staged)
+    print("version", VERSION_CODE, VERSION_NAME, "written")
+    return staged
+
+
 def main():
     staged = stage()
+    staged = bump_version(staged)
     aligned = align(staged)
     sign(aligned)
     print("size:", os.path.getsize(OUT))
