@@ -1,124 +1,133 @@
-# Blender AI Agent
+# AI Agent for Blender
 
-An AI agent inside Blender's sidebar. Type what you want, attach a photo if you
-like, and the model writes `bpy` code that builds it in the scene.
+An AI agent inside Blender's sidebar. Type a request, attach a photo, and the
+model writes `bpy` code that builds it in the scene.
 
-It ships two ways from this repo:
+Built for the unofficial Blender Android port (simfeo's wide-support 5.3.x line,
+arm64, Mali/Vulkan 1.1), so it is **pure Python, standard library only** - no
+compiled dependencies, no `requests`.
 
-1. **One APK with everything inside** - the unofficial Blender Android port with
-   this add-on baked in and enabled, so there is nothing to install separately.
-2. **The add-on zip** - for an existing Blender on a desktop or a phone that
-   already has the port.
+## Which Blender
 
-## Option 1: the APK (phone)
+One zip, every current Blender:
 
-Download `Blender-AI-Agent-1.0.2-arm64.apk` from the Releases page.
+| Blender | Status |
+| --- | --- |
+| 4.5 LTS (4.5.9 tested) | works, both install routes |
+| 5.0 - 5.3 (5.3.1 tested) | works, both install routes |
 
-- It is a repack of simfeo's unofficial Blender 5.3.0 Android port with the
-  add-on added. See [NOTICE-APK.md](NOTICE-APK.md) for exactly what changed and
-  where the source is.
-- It is signed with its own key, so if you already have Blender installed you
-  must **uninstall it first**. Your `.blend` files on the phone are not touched
-  and still open.
-- arm64 only, Android 12 or newer, Vulkan. That is the port's requirement, not
-  this add-on's.
+`blender_version_min` is `4.2.0`, the first release with the extension system,
+so 4.2 and later all accept the zip. On **Intel Macs use Blender 4.5 LTS**:
+there is no macOS Intel build of Blender 5.x. Step-by-step for that setup is in
+[INSTALL-MACOS-INTEL.md](INSTALL-MACOS-INTEL.md).
 
-After installing, open Blender, press `N` for the sidebar, and open the
-**AI Agent** tab. The add-on is already enabled.
+## Install
 
-## Option 2: the add-on zip
+Either path works with the same zip:
 
-`dist/blender_ai_agent-1.0.1.zip` in a build, or build it yourself:
+1. `Edit > Preferences > Add-ons > arrow menu > Install from Disk...` then tick
+   **AI Agent** (the route Blender 4.5 users take).
+2. `Get Extensions > arrow menu > Install from Disk...` (Blender extension
+   install; the zip carries a `blender_manifest.toml`).
+3. Unpacked into a `scripts/addons` folder and enabled by hand (the oldest
+   route; `bl_info` is there for it).
 
-```bash
-python3 build_zip.py 1.0.1
-```
-
-Install either way, the same zip works in both menus:
-
-- `Edit > Preferences > Add-ons > dropdown > Install from Disk...` then tick
-  **AI Agent**.
-- `Get Extensions > dropdown > Install from Disk...`
+All three are covered by tests - see [Tests](#tests).
 
 ## First run
 
 The panel shows a setup flow until a key and a model are set:
 
-1. Paste a Google AI Studio key. The **Where to get a key** button copies
-   `https://aistudio.google.com/apikey`.
-2. **Test key** checks it against the live API, then fetches the real model list
-   from the provider.
-3. Pick a model from that list. Chat models only; embeddings, image generators
-   and live audio models are filtered out.
+1. Paste a Google AI Studio key (`https://aistudio.google.com/apikey`).
+2. **Test key** - the key is checked against the live API, then the real model
+   list is fetched from the provider and a general Flash model is picked for you.
+3. Change it from the model list if you want another (only chat/vision-capable
+   models are kept). The panel shows which certificate store it found, which is
+   what to quote if a request ever fails.
 
-The key is stored in the add-on's preferences only. It is never written to the
-scene, to the `.blend`, or to any file the add-on ships.
+The key lives in the add-on's preferences only. It is never written to the
+scene, the `.blend`, or any file the add-on ships.
 
 ## Using it
 
-- Type a request and press **Send**. The reply, the generated code, and the
-  result all appear in the chat.
-- **Attach photo** opens the file browser. The image is downscaled to 1024px and
-  sent inline, so the model can build from the picture.
-- **Popup** opens the panel as a floating window, which is easier on a phone
-  than a narrow sidebar.
-- **Change key / model** at the bottom reopens the setup.
+* Type a request, press **Send**. The reply, the generated code, and the result
+  all appear in the chat.
+* **Attach photo** opens the file browser; the image is downscaled to 1024px and
+  sent inline so the model can build from the photo.
+* **Popup** opens the panel as a floating window - easier on a phone screen than
+  a narrow sidebar.
 
 ## How a turn runs
 
-1. Worker thread: one HTTPS call to the provider, `urllib` only.
-2. Main thread: the reply is split into prose and one ```python block, and the
+1. Worker thread: one HTTPS call to the provider (`urllib`, no third-party code).
+2. Main thread: the reply is split into prose + one ```python block, and the
    code is executed with a restricted `exec`.
 3. If it raises, the objects it created are removed again, the traceback goes
-   back to the model once, and its fixed code is run. After a second failure the
-   agent stops and says so in the chat.
+   back to the model once, and its fixed code is executed. After a second
+   failure the agent stops and explains in plain English.
 
-`bpy` work never happens off the main thread. Doing that crashes Blender, which
-is why the two halves are split this way.
+`bpy` work never happens off the main thread - doing that crashes Blender.
 
 ### Sandbox
 
-Generated code runs with a builtins allowlist and an `__import__` that only
-permits `bpy`, `math`, `mathutils`, `random` and `bmesh`. No filesystem, no
-network, no `os`/`sys`/`subprocess`.
+`exec` runs with a builtins allowlist and an `__import__` that only permits
+`bpy`, `math`, `mathutils`, `random`, `bmesh`. No filesystem, no network, no
+`os`/`sys`/`subprocess` from generated code.
 
 ## Providers
 
-- **Gemini** (default): `generativelanguage.googleapis.com/v1beta`, using
-  `models.list` and `models/{model}:generateContent`, images as `inlineData`.
-- **OpenAI-compatible**: set a base URL, and it uses `/models` and
+* **Gemini** (`generativelanguage.googleapis.com/v1beta`): `models.list`,
+  `models/{model}:generateContent`, images as `inlineData`.
+* **OpenAI-compatible**: set a base URL; uses `/models` and
   `/chat/completions` with `image_url` data URLs.
+
+## Layout
+
+```
+blender_ai_agent/
+  __init__.py            registration, scene properties, timer
+  ai_client.py           urllib transport, Gemini + OpenAI-compatible, errors
+  agent.py               prompt, code extraction, sandboxed exec, retry, images
+  ui.py                  panel, operators, worker-thread queue
+  blender_manifest.toml  extension manifest (same zip installs both ways)
+```
 
 ## Tests
 
 ```bash
-python3 build_zip.py 1.0.1
-blender --background --factory-startup --python tests/test_headless.py -- dist/blender_ai_agent-1.0.1.zip
-blender --background --factory-startup --python tests/test_extension_install.py -- dist/blender_ai_agent-1.0.1.zip
+python3 build_zip.py 1.0.3
+BLENDER=/path/to/blender
+
+$BLENDER --background --factory-startup --python tests/test_headless.py -- dist/blender_ai_agent-1.0.3.zip
+$BLENDER --background --factory-startup --python tests/test_extension_install.py -- dist/blender_ai_agent-1.0.3.zip
+BLENDER_USER_SCRIPTS=/tmp/legacy_scripts $BLENDER --background --factory-startup \
+    --python tests/test_legacy_install.py -- dist/blender_ai_agent-1.0.3.zip
 ```
 
-`test_headless.py` installs the real zip through Blender's own installer and
-runs 68 checks: registration, both providers' wire format (fake transport, real
-request building), model filtering, code execution, the retry path, the rollback
-on failure, photo downscaling, the worker-thread path, and that the API key
-never reaches a saved `.blend`.
+All three run against **Blender 4.5.9 LTS and 5.3.1**, and all pass on both:
 
-`tests/ui_shots.py` takes screenshots of the panel under Xvfb.
+* `test_headless.py` - 107 checks. Installs the real zip through Blender's
+  installer and covers registration, the wire format of both providers (fake
+  transport, real request building), model filtering and ordering, the
+  certificate bundle chain, code execution, the retry path, rollback on
+  failure, photo downscaling, the worker-thread path, and that the API key
+  never reaches a saved `.blend`.
+* `test_legacy_install.py` - 10 checks. Unpacks the zip into a `scripts/addons`
+  folder, enables it the pre-extension way, and runs a real codegen turn that
+  builds geometry.
+* `test_extension_install.py` - installs through the extension system and checks
+  the panel, scene properties and preferences register.
+
+`tests/ui_shots.py` takes real screenshots of the panel under Xvfb.
 
 ## Limits
 
-- No streaming: one request, one reply.
-- Chat context is trimmed to the last 8 messages.
-- A failed generation is rolled back for the objects it created, not for
-  anything else it changed.
-- Verified headless on Blender 5.3.1 with Python 3.13. The Android port itself
-  was confirmed on the same version, but the phone is the real test.
-- On an entry-level phone (Mali-G57 class GPU) this is usable for small scenes
-  and slow for anything heavy. The add-on adds no rendering cost; the port's
-  viewport is what costs.
+* No streaming: one request, one reply.
+* Long chats are trimmed to the last 8 messages of context.
+* A failed generation cannot be rolled back beyond the objects it created.
+* Verified headless on Blender 5.3.1 / Python 3.13; the Android port itself can
+  only be confirmed on the device.
 
 ## Licence
 
-GPL-3.0-or-later. The APK also contains Blender, which is GPL-3.0-or-later, so
-the repack carries the same licence and a source offer. See
-[NOTICE-APK.md](NOTICE-APK.md).
+GPL-3.0-or-later.
