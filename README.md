@@ -12,7 +12,7 @@ It ships two ways from this repo:
 
 ## Option 1: the APK (phone)
 
-Download `Blender-AI-Agent-1.0.0-arm64.apk` from the Releases page.
+Download `Blender-AI-Agent-1.0.2-arm64.apk` from the Releases page.
 
 - It is a repack of simfeo's unofficial Blender 5.3.0 Android port with the
   add-on added. See [NOTICE-APK.md](NOTICE-APK.md) for exactly what changed and
