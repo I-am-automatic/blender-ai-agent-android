@@ -11,7 +11,7 @@ unofficial Blender Android port.
 bl_info = {
     "name": "AI Agent",
     "author": "Raj",
-    "version": (1, 0, 2),
+    "version": (1, 0, 3),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > AI Agent",
     "description": "Build a 3D scene from a chat: API key, model pick, photo attach",
